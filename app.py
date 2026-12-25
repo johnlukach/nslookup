@@ -1,96 +1,43 @@
 #!/usr/bin/env python3
 import os
 
+os.environ.setdefault('JSII_RUNTIME_PACKAGE_CACHE_ROOT', os.path.expanduser('~/.jsii-package-cache'))
+
 import aws_cdk as cdk
 
-from cloudcruft.cloudcruft_dns import CloudcruftDns
-from cloudcruft.cloudcruft_egress import CloudcruftEgress
-from cloudcruft.cloudcruft_ipv4 import CloudcruftIpv4
-from cloudcruft.cloudcruft_ipv6 import CloudcruftIpv6
-from cloudcruft.cloudcruft_mx import CloudcruftMx
-from cloudcruft.cloudcruft_spf import CloudcruftSpf
-from cloudcruft.cloudcruft_stack import CloudcruftStack
+from nslookup.nslookup_stack import NslookupStack
+from nslookup.tables_stack import TablesStack
+from nslookup.regional_stack import RegionalStack
 
 app = cdk.App()
 
-CloudcruftDns(
-    app, 'CloudcruftDns',
+NslookupStack(
+    app, 'NslookupStack',
     env = cdk.Environment(
         account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
+        region = 'us-east-2'
     ),
     synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
+        qualifier = 'lukach'
     )
 )
 
-CloudcruftEgress(
-    app, 'CloudcruftEgress',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
-    )
+tables = TablesStack(
+    app, 'NslookupTables',
+    env=cdk.Environment(account=os.getenv('CDK_DEFAULT_ACCOUNT'), region='us-east-1'),
+    synthesizer=cdk.DefaultStackSynthesizer(qualifier='lukach'),
 )
 
-CloudcruftIpv4(
-    app, 'CloudcruftIpv4',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
+for region in ('us-east-1', 'us-west-2'):
+    regional = RegionalStack(
+        app, f'Nslookup-{region}',
+        env=cdk.Environment(account=os.getenv('CDK_DEFAULT_ACCOUNT'), region=region),
+        synthesizer=cdk.DefaultStackSynthesizer(qualifier='lukach'),
     )
-)
+    regional.add_stack_dependency(tables)
 
-CloudcruftIpv6(
-    app, 'CloudcruftIpv6',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
-    )
-)
-
-CloudcruftMx(
-    app, 'CloudcruftMx',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
-    )
-)
-
-CloudcruftSpf(
-    app, 'CloudcruftSpf',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
-    )
-)
-
-CloudcruftStack(
-    app, 'CloudcruftStack',
-    env = cdk.Environment(
-        account = os.getenv('CDK_DEFAULT_ACCOUNT'),
-        region = 'us-east-1'
-    ),
-    synthesizer = cdk.DefaultStackSynthesizer(
-        qualifier = '4n6ir'
-    )
-)
-
-cdk.Tags.of(app).add('Alias','Tacklebox')
-cdk.Tags.of(app).add('GitHub','https://github.com/jblukach/cloudcruft')
+cdk.Tags.of(app).add('Alias','nslookup')
+cdk.Tags.of(app).add('GitHub','https://github.com/johnlukach/nslookup')
+cdk.Tags.of(app).add('Org','lukach.io')
 
 app.synth()

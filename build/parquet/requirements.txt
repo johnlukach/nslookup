@@ -1,3 +1,0 @@
-fastparquet
-pandas
-requests

@@ -1,67 +1,241 @@
-# cloudcruft
+# nslookup
 
-Public IP addresses from a shared pool are automatically assigned using the Dynamic Host Configuration Protocol (DHCP) as resources launch. Addresses occasionally develop a poor reputation on the Internet before being returned. The following organization blindly assumes those addresses, which can result in a negative customer experience.
+`nslookup` collects A, AAAA, and MX records for requested domains using
+DNS-over-HTTPS (DoH). Current results and previous results are stored in
+regional DynamoDB global-table replicas. An application must submit domains;
+this repository does **not** schedule daily lookups or discover domains.
 
-Cloudcruft captures DNS, IPv4, and IPv6 atomic indicators from Open-Source Intelligence (OSINT) Threat Feeds, storing them in Apache Parquet files for investigations into the past.
+## Architecture
 
-### Threat Feeds
+The same processing resources run independently in `us-east-1` and
+`us-west-2`. A caller chooses the region; any DNS failover or regional routing
+is external to this project.
 
-I appreciate all the work that goes into maintaining these threat feeds - thank you!
+```mermaid
+flowchart LR
+    caller["Caller in agent, beta,<br/>or nslookup account"]
+    doh["Six DoH providers"]
 
-- https://cert.pl
-- https://cinsscore.com
-- https://feodotracker.abuse.ch
-- https://github.com/drb-ra
-- https://github.com/elliotwutingfeng
-- https://github.com/jblukach
-- https://github.com/montysecurity
-- https://github.com/stamparm
-- https://github.com/Ultimate-Hosts-Blacklist
-- https://greensnow.co
-- https://jamesbrine.com.au
-- https://oisd.nl
-- https://openphish.com
-- https://osint.digitalside.it
-- https://otx.alienvault.com
-- https://phishing.army
-- https://report.cs.rutgers.edu
-- https://sslbl.abuse.ch
-- https://urlabuse.com
-- https://zonefiles.io
-- https://www.binarydefense.com
-- https://www.blocklist.de
-- https://www.dan.me.uk
-- https://www.nubi-network.com
-- https://www.proofpoint.com
+    subgraph east["us-east-1"]
+        ein["nslookup Lambda"]
+        eq["SQS queue"]
+        edlq["SQS DLQ"]
+        er["resolver Lambda"]
+        en["DynamoDB nslookup"]
+        eh["DynamoDB history"]
+        ein -->|"BatchGetItem"| en
+        ein -->|"missing or stale"| eq
+        eq -->|"trigger"| er
+        eq -->|"retries exhausted"| edlq
+        er -->|"current result"| en
+        er -->|"previous result, if changed"| eh
+    end
 
-### APIs APIs Everywhere
+    subgraph west["us-west-2"]
+        win["nslookup Lambda"]
+        wq["SQS queue"]
+        wdlq["SQS DLQ"]
+        wr["resolver Lambda"]
+        wn["DynamoDB nslookup"]
+        wh["DynamoDB history"]
+        win -->|"BatchGetItem"| wn
+        win -->|"missing or stale"| wq
+        wq -->|"trigger"| wr
+        wq -->|"retries exhausted"| wdlq
+        wr -->|"current result"| wn
+        wr -->|"previous result, if changed"| wh
+    end
 
-There are a ton of APIs on the Internet that are available to use, but is anything ever free? Why would I want anyone to know what I am investigating or be able to use my data?
+    caller -->|"invoke"| ein
+    caller -->|"invoke"| win
+    er -->|"A, AAAA, MX"| doh
+    wr -->|"A, AAAA, MX"| doh
+    en <-->|"asynchronous replication"| wn
+    eh <-->|"asynchronous replication"| wh
+```
 
-Cloudcruft also provides working examples of APIs to allow you to deploy your investigation endpoints.
+`NslookupTables` manages both global tables from `us-east-1`.
+`Nslookup-us-east-1` and `Nslookup-us-west-2` each create the regional
+functions, queue, DLQ, and layer. Both functions use Python 3.15
+on ARM64. The existing GitHub OIDC `NslookupStack` is in `us-east-2`.
 
-The **egress** endpoint captures public IP addresses, allowing a query string to monitor your environment for authorized **whoami** network calls.
+## Lookup flow
 
-https://egress.tundralabs.net/?secret_code
+1. A caller invokes the regional `nslookup` Lambda with **1-100 domains**.
+   The function validates them, converts them to lowercase IDNA without trailing
+   dots, and removes duplicates.
+2. `nslookup` uses `BatchGetItem` to read the current records. It never scans
+   the table. A record whose `ran` date is today or later in UTC is returned as
+   `current`; no lookup is queued for it.
+3. Each missing or older domain is sent to the regional SQS queue. The message
+   carries the domain, selected provider, and complete previous DynamoDB item
+   if one exists. The queue accepts messages up to **1 MiB**; an oversized
+   serialized message causes an error rather than being silently dropped.
+4. SQS invokes the regional `resolver` Lambda. It queries A, AAAA, and MX via
+   the chosen DoH provider and sorts the results before comparing them.
+5. For a new domain, the resolver writes a current record. For an existing
+   domain with unchanged results, it updates `ran`. If the results changed, it
+   writes the previous record to `history` and the new record to `nslookup` in
+   one transaction in the writing region.
 
-The **dns** endpoint checks the domain name against the collected threat feeds.
+`ran` is a UTC **calendar date**, not a timestamp: this is not a rolling
+24-hour interval. The response from `nslookup` means the request was accepted,
+not that DNS resolution has completed.
 
-https://dns.tundralabs.net/4n6ir.com
+### Request and response
 
-The **ipv4** endpoint checks the IP address against the collected threat feeds.
+```json
+{"domains":["example.com","example.org"]}
+```
 
-https://ipv4.tundralabs.net/134.129.111.111
+For example, if the first domain is already current:
 
-The **ipv6** endpoint checks the IP address against the collected threat feeds.
+```json
+{"queued":["example.org"],"current":["example.com"]}
+```
 
-https://ipv6.tundralabs.net/::1
+Use a one-element list for an ad-hoc domain. For an invocation in the
+nslookup account:
 
-The **mx** endpoint checks for DMARC, MX, SPF, TXT, and select DKIM records that can indicate email security issues.
+```bash
+aws lambda invoke --profile ns --region us-east-1 \
+  --function-name nslookup --cli-binary-format raw-in-base64-out \
+  --payload '{"domains":["example.com"]}' response.json
+```
 
-https://mx.tundralabs.net/4n6ir.com
+Read `response.json` for the Lambda response. A caller in another account
+should invoke the regional function ARN and must have the permissions
+described below.
 
-The **spf** endpoint allows the investigation of DNS, IPv4, and IPv6 against the collected threat feeds that could be sending malware and phishing emails.
+## DoH providers
 
-https://spf.tundralabs.net/4n6ir.com
+The active provider list is defined in [`lambda/providers.py`](lambda/providers.py):
 
-![Cloud Cruft](images/cloudcruft.png)
+| Provider | Endpoint |
+| --- | --- |
+| Cloudflare | `https://cloudflare-dns.com/dns-query` |
+| Quad9 | `https://dns.quad9.net/dns-query` |
+| Google | `https://dns.google/dns-query` |
+| Control D | `https://freedns.controld.com/p0` |
+| AdGuard | `https://unfiltered.adguard-dns.com/dns-query` |
+| DNS.SB | `https://doh.dns.sb/dns-query` |
+
+Within each submission, queued domains rotate through the list from a random
+starting provider. This is not a globally synchronized round robin across
+invocations or regions. A failed message advances to the next provider on each
+retry. Providers can return different answers, particularly for CDN-backed
+domains; such differences can create history records.
+
+Quad9 requires HTTP/2 and uses dnspython's native DoH support, supplied by the
+shared `dnspython[doh]` layer. The other providers use dnspython with Python's
+standard-library HTTP client.
+
+## DynamoDB records
+
+Both tables use on-demand capacity and have replicas in both regions. Examples
+below show logical JSON values; DynamoDB's low-level API uses typed attributes.
+Application code uses `BatchGetItem` or `GetItem`, not Scan.
+
+### `nslookup`
+
+The partition key is `pk = dns#<domain>`; there is no sort key.
+
+```json
+{
+  "pk": "dns#example.com",
+  "ran": "2026-12-25",
+  "a": ["192.0.2.1"],
+  "aaa": ["2001:db8::1"],
+  "mx": ["10 mail.example.com."]
+}
+```
+
+`ran` is the last successful UTC date. The three DNS fields are sorted lists;
+each MX value includes its preference and fully qualified exchange. A missing
+record type or NXDOMAIN is stored as an empty list. DNS and network failures
+are retried instead of being saved as empty answers.
+
+To read a current record in the nslookup account:
+
+```bash
+aws dynamodb get-item --profile ns --region us-east-1 \
+  --table-name nslookup --key '{"pk":{"S":"dns#example.com"}}'
+```
+
+### `history`
+
+The partition key is `pk = dns#<domain>` and the sort key is
+`sk = dns#<domain>#<yyyy>#<mm>#<dd>`, using the **previous** record's `ran`
+date. A history item contains the previous current record plus this sort key:
+
+```json
+{
+  "pk": "dns#example.com",
+  "sk": "dns#example.com#2026#12#24",
+  "ran": "2026-12-24",
+  "a": ["192.0.2.2"],
+  "aaa": [],
+  "mx": []
+}
+```
+
+Only changes to an existing record create history. The first result and
+unchanged results do not. The dated key permits at most one stored history
+item per domain and date; a later write to the same key replaces it. Query
+history by partition key, optionally restricting the sort-key prefix or range.
+History has no automatic expiry.
+
+## Cross-account access
+
+The table resource policies grant the accounts in Systems Manager parameters
+`/account/agent` and `/account/beta` `GetItem`, `BatchGetItem`, and `Query`
+access in both regions. The `nslookup` Lambda resource policy permits those
+accounts to invoke it in both regions.
+
+The calling identities also need their own IAM permissions. For cross-account
+DynamoDB calls, supply the full regional table ARN, for example
+`arn:aws:dynamodb:us-east-1:<nslookup-account-id>:table/nslookup`, rather than
+the table name. Use the corresponding regional Lambda ARN for invocation.
+
+## Deployment
+
+On the **first** deployment, create the replicas without cross-account
+resource policies, then apply those policies and deploy the functions:
+
+```bash
+cdk deploy NslookupTables --context bootstrap_tables=true --profile ns
+cdk deploy NslookupTables Nslookup-us-east-1 Nslookup-us-west-2 --profile ns
+```
+
+CloudFormation cannot create a replica and attach its resource policy in the
+same operation. Subsequent deployments use the second command only.
+
+The layer is created from `dnspython.zip` in the regional shared buckets
+`packages-use1-lukach-io` and `packages-usw2-lukach-io`. The CloudFormation
+execution role needs access to those objects. Build them with
+`dnspython[doh]` for Quad9. The objects are not versioned in this stack:
+replacing a zip alone does **not** publish a new Lambda layer version; update
+the layer configuration and redeploy to pick it up.
+
+## Operations and cost
+
+- SQS uses at-least-once delivery. The resolver reports individual batch
+  failures for retry, and messages exceeding the queue's receive limit go to
+  the regional DLQ. The source queue retains messages for four days and the
+  DLQ for 14 days.
+- No DLQ alarms or notifications are configured. As a future improvement,
+  consider adding alarms and notifications for DLQ messages, and monitoring
+  queue age, Lambda errors and throttling, provider failures, replication
+  latency, and costs. Alarms and notifications may incur charges.
+- Conditional writes prevent stale messages from overwriting newer local
+  records. Global-table replication is asynchronous, however, so concurrent
+  processing in both regions can still duplicate work or cause write conflicts.
+  A transaction is atomic only in the region where it was written.
+- Global-table replication, daily current-record updates, SQS requests, Lambda,
+  and retained history incur costs. Resolver concurrency is capped at 20 per
+  regional event source; tune it for workload and provider limits.
+- Lambda polls both queues even when they are empty, producing billable SQS
+  requests after any applicable free tier. The configured concurrency limit
+  disables Lambda's low-traffic optimization that can reduce polling.
+  DynamoDB data and CloudWatch logs can incur storage charges even when the
+  application is idle; Lambda log groups retain logs for one week.
