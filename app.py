@@ -8,6 +8,7 @@ import aws_cdk as cdk
 from nslookup.nslookup_stack import NslookupStack
 from nslookup.tables_stack import TablesStack
 from nslookup.regional_stack import RegionalStack
+from nslookup.runner_stack import RunnerStack
 
 app = cdk.App()
 
@@ -20,6 +21,12 @@ NslookupStack(
     synthesizer = cdk.DefaultStackSynthesizer(
         qualifier = 'lukach'
     )
+)
+
+RunnerStack(
+    app, 'NslookupRunner',
+    env=cdk.Environment(account=os.getenv('CDK_DEFAULT_ACCOUNT'), region='us-east-2'),
+    synthesizer=cdk.DefaultStackSynthesizer(qualifier='lukach'),
 )
 
 tables = TablesStack(

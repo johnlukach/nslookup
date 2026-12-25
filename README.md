@@ -14,50 +14,35 @@ is external to this project.
 ```mermaid
 flowchart LR
     caller["Caller in agent, beta,<br/>or nslookup account"]
-    doh["Six DoH providers"]
+    providers["Six DoH providers"]
 
-    subgraph east["us-east-1"]
-        ein["nslookup Lambda"]
-        eq["SQS queue"]
-        edlq["SQS DLQ"]
-        er["resolver Lambda"]
-        en["DynamoDB nslookup"]
-        eh["DynamoDB history"]
-        ein -->|"BatchGetItem"| en
-        ein -->|"missing or stale"| eq
-        eq -->|"trigger"| er
-        eq -->|"retries exhausted"| edlq
-        er -->|"current result"| en
-        er -->|"previous result, if changed"| eh
+    subgraph region["One region: us-east-1 or us-west-2"]
+        submitter["nslookup Lambda"]
+        queue["SQS queue"]
+        dlq["SQS DLQ"]
+        resolver["resolver Lambda"]
+        current["DynamoDB nslookup"]
+        history["DynamoDB history"]
+
+        submitter -->|"BatchGetItem"| current
+        submitter -->|"missing or stale"| queue
+        queue -->|"trigger"| resolver
+        queue -->|"retries exhausted"| dlq
+        resolver -->|"current result"| current
+        resolver -->|"previous result, if changed"| history
     end
 
-    subgraph west["us-west-2"]
-        win["nslookup Lambda"]
-        wq["SQS queue"]
-        wdlq["SQS DLQ"]
-        wr["resolver Lambda"]
-        wn["DynamoDB nslookup"]
-        wh["DynamoDB history"]
-        win -->|"BatchGetItem"| wn
-        win -->|"missing or stale"| wq
-        wq -->|"trigger"| wr
-        wq -->|"retries exhausted"| wdlq
-        wr -->|"current result"| wn
-        wr -->|"previous result, if changed"| wh
-    end
-
-    caller -->|"invoke"| ein
-    caller -->|"invoke"| win
-    er -->|"A, AAAA, MX"| doh
-    wr -->|"A, AAAA, MX"| doh
-    en <-->|"asynchronous replication"| wn
-    eh <-->|"asynchronous replication"| wh
+    caller -->|"invoke"| submitter
+    resolver -->|"A, AAAA, MX"| providers
+    current <-->|"asynchronous replication"| current_replica["nslookup replica<br/>in other region"]
+    history <-->|"asynchronous replication"| history_replica["history replica<br/>in other region"]
 ```
 
 `NslookupTables` manages both global tables from `us-east-1`.
 `Nslookup-us-east-1` and `Nslookup-us-west-2` each create the regional
 functions, queue, DLQ, and layer. Both functions use Python 3.15
-on ARM64. The existing GitHub OIDC `NslookupStack` is in `us-east-2`.
+on ARM64. The GitHub OIDC `NslookupStack` and CodeBuild `NslookupRunner`
+stack are in `us-east-2`.
 
 ## Lookup flow
 
@@ -216,6 +201,24 @@ execution role needs access to those objects. Build them with
 `dnspython[doh]` for Quad9. The objects are not versioned in this stack:
 replacing a zip alone does **not** publish a new Lambda layer version; update
 the layer configuration and redeploy to pick it up.
+
+### GitHub Actions runner
+
+`NslookupRunner` creates the `nslookup` CodeBuild project and a GitHub
+`WORKFLOW_JOB_QUEUED` webhook using an existing GitHub CodeConnections
+connection in `us-east-2`. Deploy it once with:
+
+```bash
+cdk deploy NslookupRunner --profile ns \
+  --parameters 'NslookupRunner:GitHubConnectionArn=<connection-arn>'
+```
+
+Set the repository's GitHub Actions secret `ROLE` to the ARN of the GitHub
+OIDC role from `NslookupStack`. The
+[`nslookup` workflow](.github/workflows/nslookup.yaml) runs on pushes to
+`main` and monthly, using an ephemeral CodeBuild runner. It installs
+dependencies, runs the Python tests, and deploys all CDK stacks. CodeBuild
+usage and the resources deployed by the workflow can incur charges.
 
 ## Operations and cost
 
