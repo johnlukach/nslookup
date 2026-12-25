@@ -1,4 +1,10 @@
+import os
 import unittest
+
+os.environ.setdefault(
+    "JSII_RUNTIME_PACKAGE_CACHE_ROOT",
+    os.path.expanduser("~/.jsii-package-cache"),
+)
 
 import aws_cdk as cdk
 from aws_cdk import assertions
