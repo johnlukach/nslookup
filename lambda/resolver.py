@@ -90,11 +90,12 @@ def list_value(values):
 def save(domain, old, result, today):
     table = os.environ["TABLE_NAME"]
     history = os.environ["HISTORY_TABLE_NAME"]
-    pk = {"S": f"dns#{domain}"}
+    pk = {"S": "DNS#"}
+    sk = {"S": f"DNS#{domain}"}
     for _ in range(3):
         if old and old["ran"]["S"] >= today:
             return
-        item = dict(old or {"pk": pk})
+        item = dict(old or {"pk": pk, "sk": sk})
         item.update({"ran": {"S": today}, **{
             key: list_value(result[key]) for key in ("a", "aaa", "mx")
         }})
@@ -116,7 +117,7 @@ def save(domain, old, result, today):
                 if len(date) != 3:
                     raise ValueError("Invalid date in previous record")
                 previous = dict(old)
-                previous["sk"] = {"S": f"dns#{domain}#{'#'.join(date)}"}
+                previous["sk"] = {"S": f"DNS#{domain}#{'#'.join(date)}"}
                 dynamodb.transact_write_items(TransactItems=[
                     {"Put": put},
                     {"Put": {"TableName": history, "Item": previous}},
@@ -132,7 +133,9 @@ def save(domain, old, result, today):
                 reasons = error.response.get("CancellationReasons", [])
                 if not reasons or reasons[0].get("Code") != "ConditionalCheckFailed":
                     raise
-            old = dynamodb.get_item(TableName=table, Key={"pk": pk}, ConsistentRead=True).get("Item")
+            old = dynamodb.get_item(
+                TableName=table, Key={"pk": pk, "sk": sk}, ConsistentRead=True
+            ).get("Item")
     raise RuntimeError(f"Could not update {domain} after concurrent changes")
 
 

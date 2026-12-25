@@ -19,7 +19,8 @@ import submitter
 
 def record(day="2026-01-01", address="192.0.2.1"):
     return {
-        "pk": {"S": "dns#example.com"},
+        "pk": {"S": "DNS#"},
+        "sk": {"S": "DNS#example.com"},
         "ran": {"S": day},
         "a": {"L": [{"S": address}]},
         "aaa": {"L": []},
@@ -38,12 +39,18 @@ class SubmitterTests(unittest.TestCase):
              patch.object(submitter, "dynamodb", client), patch.object(submitter, "sqs", sqs):
             result = submitter.handler({"domains": ["EXAMPLE.COM.", "example.com", "new.example"]}, None)
         self.assertEqual(result, {"queued": ["new.example"], "current": ["example.com"]})
-        self.assertEqual(len(client.batch_get_item.call_args.kwargs["RequestItems"]["nslookup"]["Keys"]), 2)
+        keys = client.batch_get_item.call_args.kwargs["RequestItems"]["nslookup"]["Keys"]
+        self.assertEqual(keys, [
+            {"pk": {"S": "DNS#"}, "sk": {"S": "DNS#example.com"}},
+            {"pk": {"S": "DNS#"}, "sk": {"S": "DNS#new.example"}},
+        ])
         body = json.loads(sqs.send_message_batch.call_args.kwargs["Entries"][0]["MessageBody"])
         self.assertIsNone(body["record"])
 
     def test_retries_unprocessed_keys(self):
-        pending = {"nslookup": {"Keys": [{"pk": {"S": "dns#example.com"}}]}}
+        pending = {"nslookup": {"Keys": [
+            {"pk": {"S": "DNS#"}, "sk": {"S": "DNS#example.com"}}
+        ]}}
         client = Mock()
         client.batch_get_item.side_effect = [
             {"UnprocessedKeys": pending},
@@ -51,7 +58,7 @@ class SubmitterTests(unittest.TestCase):
         ]
         with patch.dict(os.environ, {"TABLE_NAME": "nslookup"}), \
              patch.object(submitter, "dynamodb", client), patch.object(submitter.time, "sleep"):
-            self.assertEqual(submitter.get_records(["example.com"])["dns#example.com"], record())
+            self.assertEqual(submitter.get_records(["example.com"])["DNS#example.com"], record())
         self.assertEqual(client.batch_get_item.call_count, 2)
 
     def test_invalid_input_and_failed_send_are_not_silent(self):
@@ -66,6 +73,15 @@ class SubmitterTests(unittest.TestCase):
 
 
 class ResolverTests(unittest.TestCase):
+    def test_new_record_uses_shared_partition_key_and_domain_sort_key(self):
+        client = Mock()
+        with patch.dict(os.environ, {"TABLE_NAME": "nslookup", "HISTORY_TABLE_NAME": "history"}), \
+             patch.object(resolver, "dynamodb", client):
+            resolver.save("example.com", None, {"a": [], "aaa": [], "mx": []}, "2026-01-01")
+        item = client.put_item.call_args.kwargs["Item"]
+        self.assertEqual(item["pk"]["S"], "DNS#")
+        self.assertEqual(item["sk"]["S"], "DNS#example.com")
+
     def test_quad9_uses_dnspython_native_doh(self):
         client = Mock()
         client.resolve.return_value = []
@@ -80,7 +96,10 @@ class ResolverTests(unittest.TestCase):
              patch.object(resolver, "dynamodb", client):
             resolver.save("example.com", record(), {"a": ["192.0.2.2"], "aaa": [], "mx": []}, "2026-01-02")
         transaction = client.transact_write_items.call_args.kwargs["TransactItems"]
-        self.assertEqual(transaction[1]["Put"]["Item"]["sk"]["S"], "dns#example.com#2026#01#01")
+        self.assertEqual(transaction[0]["Put"]["Item"]["pk"]["S"], "DNS#")
+        self.assertEqual(transaction[0]["Put"]["Item"]["sk"]["S"], "DNS#example.com")
+        self.assertEqual(transaction[1]["Put"]["Item"]["pk"]["S"], "DNS#")
+        self.assertEqual(transaction[1]["Put"]["Item"]["sk"]["S"], "DNS#example.com#2026#01#01")
         self.assertEqual(transaction[1]["Put"]["Item"]["ran"]["S"], "2026-01-01")
         self.assertEqual(transaction[0]["Put"]["Item"]["a"]["L"][0]["S"], "192.0.2.2")
 
@@ -90,6 +109,8 @@ class ResolverTests(unittest.TestCase):
              patch.object(resolver, "dynamodb", client):
             resolver.save("example.com", record(), {"a": ["192.0.2.1"], "aaa": [], "mx": []}, "2026-01-02")
         client.put_item.assert_called_once()
+        self.assertEqual(client.put_item.call_args.kwargs["Item"]["pk"]["S"], "DNS#")
+        self.assertEqual(client.put_item.call_args.kwargs["Item"]["sk"]["S"], "DNS#example.com")
         client.transact_write_items.assert_not_called()
 
     def test_conflicting_update_already_completed_is_not_rewritten(self):
@@ -103,6 +124,10 @@ class ResolverTests(unittest.TestCase):
             resolver.save("example.com", record(), {"a": ["192.0.2.1"], "aaa": [], "mx": []}, "2026-01-02")
         client.put_item.assert_called_once()
         client.get_item.assert_called_once()
+        self.assertEqual(
+            client.get_item.call_args.kwargs["Key"],
+            {"pk": {"S": "DNS#"}, "sk": {"S": "DNS#example.com"}},
+        )
 
     def test_partial_batch_failure_and_retry_provider(self):
         messages = [

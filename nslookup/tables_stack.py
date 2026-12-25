@@ -32,10 +32,7 @@ class TablesStack(Stack):
                 self, name,
                 table_name=name,
                 partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
-                sort_key=(
-                    dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING)
-                    if name == "history" else None
-                ),
+                sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
                 billing=dynamodb.Billing.on_demand(),
                 resource_policy=None if bootstrap_tables else policy("us-east-1"),
                 replicas=[dynamodb.ReplicaTableProps(

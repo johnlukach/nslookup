@@ -34,12 +34,12 @@ def normalize_domain(value):
 
 def get_records(domains):
     table = os.environ["TABLE_NAME"]
-    keys = [{"pk": {"S": f"dns#{domain}"}} for domain in domains]
+    keys = [{"pk": {"S": "DNS#"}, "sk": {"S": f"DNS#{domain}"}} for domain in domains]
     request = {table: {"Keys": keys}}
     records = {}
     for attempt in range(8):
         response = dynamodb.batch_get_item(RequestItems=request)
-        records.update({item["pk"]["S"]: item for item in response.get("Responses", {}).get(table, [])})
+        records.update({item["sk"]["S"]: item for item in response.get("Responses", {}).get(table, [])})
         request = response.get("UnprocessedKeys", {})
         if not request:
             return records
@@ -84,7 +84,7 @@ def handler(event, context):
         next(providers)
     queued, current = [], []
     for domain in domains:
-        item = records.get(f"dns#{domain}")
+        item = records.get(f"DNS#{domain}")
         if item and item["ran"]["S"] >= today:
             current.append(domain)
         else:

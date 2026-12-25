@@ -119,15 +119,30 @@ standard-library HTTP client.
 
 Both tables use on-demand capacity and have replicas in both regions. Examples
 below show logical JSON values; DynamoDB's low-level API uses typed attributes.
-Application code uses `BatchGetItem` or `GetItem`, not Scan.
+Both tables use `pk = DNS#`, so a `Query` on that partition key can return all
+records, paginating as needed. The application currently uses `BatchGetItem`
+or `GetItem` for its per-domain operations.
+
+For example, query all records in either table:
+
+```bash
+aws dynamodb query --profile ns --region us-east-1 --table-name nslookup \
+  --key-condition-expression 'pk = :pk' \
+  --expression-attribute-values '{":pk":{"S":"DNS#"}}'
+
+aws dynamodb query --profile ns --region us-east-1 --table-name history \
+  --key-condition-expression 'pk = :pk' \
+  --expression-attribute-values '{":pk":{"S":"DNS#"}}'
+```
 
 ### `nslookup`
 
-The partition key is `pk = dns#<domain>`; there is no sort key.
+The partition key is `pk = DNS#`; the sort key is `sk = DNS#<domain>`.
 
 ```json
 {
-  "pk": "dns#example.com",
+  "pk": "DNS#",
+  "sk": "DNS#example.com",
   "ran": "2026-12-25",
   "a": ["192.0.2.1"],
   "aaa": ["2001:db8::1"],
@@ -144,19 +159,20 @@ To read a current record in the nslookup account:
 
 ```bash
 aws dynamodb get-item --profile ns --region us-east-1 \
-  --table-name nslookup --key '{"pk":{"S":"dns#example.com"}}'
+  --table-name nslookup \
+  --key '{"pk":{"S":"DNS#"},"sk":{"S":"DNS#example.com"}}'
 ```
 
 ### `history`
 
-The partition key is `pk = dns#<domain>` and the sort key is
-`sk = dns#<domain>#<yyyy>#<mm>#<dd>`, using the **previous** record's `ran`
+The partition key is `pk = DNS#` and the sort key is
+`sk = DNS#<domain>#<yyyy>#<mm>#<dd>`, using the **previous** record's `ran`
 date. A history item contains the previous current record plus this sort key:
 
 ```json
 {
-  "pk": "dns#example.com",
-  "sk": "dns#example.com#2026#12#24",
+  "pk": "DNS#",
+  "sk": "DNS#example.com#2026#12#24",
   "ran": "2026-12-24",
   "a": ["192.0.2.2"],
   "aaa": [],
@@ -167,8 +183,8 @@ date. A history item contains the previous current record plus this sort key:
 Only changes to an existing record create history. The first result and
 unchanged results do not. The dated key permits at most one stored history
 item per domain and date; a later write to the same key replaces it. Query
-history by partition key, optionally restricting the sort-key prefix or range.
-History has no automatic expiry.
+either table with `pk = DNS#` to read all records, or constrain the sort key to
+read a domain's records. History has no automatic expiry.
 
 ## Cross-account access
 
@@ -194,6 +210,10 @@ cdk deploy NslookupTables Nslookup-us-east-1 Nslookup-us-west-2 --profile ns
 
 CloudFormation cannot create a replica and attach its resource policy in the
 same operation. Subsequent deployments use the second command only.
+
+The `pk`/`sk` key schema is not mutable on existing DynamoDB tables. Before
+deploying this schema change to existing tables, migrate or recreate the tables
+with the new keys and preserve/backfill records as needed.
 
 The layer is created from `dnspython.zip` in the regional shared buckets
 `packages-use1-lukach-io` and `packages-usw2-lukach-io`. The CloudFormation
