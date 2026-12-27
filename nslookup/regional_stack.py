@@ -31,7 +31,7 @@ class RegionalStack(Stack):
                 "dnspython with DNS-over-HTTPS dependencies "
                 f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d}"
             ),
-            code=lambda_.Code.from_bucket(bucket, "dnspython.zip"),
+            code=lambda_.Code.from_bucket(bucket, "python3.15/dnspython.zip"),
             compatible_architectures=[lambda_.Architecture.ARM_64],
             compatible_runtimes=[lambda_.Runtime.PYTHON_3_15],
         )

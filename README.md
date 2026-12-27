@@ -215,7 +215,7 @@ The `pk`/`sk` key schema is not mutable on existing DynamoDB tables. Before
 deploying this schema change to existing tables, migrate or recreate the tables
 with the new keys and preserve/backfill records as needed.
 
-The layer is created from `dnspython.zip` in the regional shared buckets
+The layer is created from `python3.15/dnspython.zip` in the regional shared buckets
 `packages-use1-lukach-io` and `packages-usw2-lukach-io`. The CloudFormation
 execution role needs access to those objects. Build them with
 `dnspython[doh]` for Quad9. The objects are not versioned in this stack:
